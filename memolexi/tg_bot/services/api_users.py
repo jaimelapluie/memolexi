@@ -1,6 +1,8 @@
 import datetime
 from typing import Tuple
 import httpx
+
+from tg_bot.config import MEMOLEXI_API_KEY
 # from aiogram.fsm.context import FSMContext
 from tg_bot.database.models import User
 # from tg_bot.bot import EditProfile
@@ -12,7 +14,7 @@ async def get_existing_token(telegram_id: int):
     """Функция получения токена из локальной БД - для бота"""
     
     token_or_none = User.get_or_none(User.telegram_id == telegram_id)
-    print(f"\n зашел в get_existing_token, работаем с tg_id={telegram_id}")
+    print(f"> (API) зашел в get_existing_token, tg_id={telegram_id}", end='')
     
     # запись с токеном в целом есть
     if token_or_none:
@@ -22,12 +24,12 @@ async def get_existing_token(telegram_id: int):
         # TODO: ++++ а что если запись есть и просрочено не только access_token, но и refresh_token?
         if token_or_none.token_expiry >= now + datetime.timedelta(seconds=10):
             access_token = token_or_none.access_token
-            print(f"access_token получен: {access_token}")
+            print(f"access_token получен: {access_token[:12]}...")
             return True, access_token
         
         # в случае просрочки токена, его следует обновить
         else:
-            print('get_existing_token токен просрочен пробую обновить..')
+            print('токен просрочен пробую обновить..')
             is_updated, token_or_err = await update_token({'refresh': token_or_none.refresh_token})
             # TODO: перенести блок put_token_to_local_db внутрь  update_token
             if is_updated:
@@ -48,7 +50,7 @@ async def get_existing_token(telegram_id: int):
                     return False, "get_existing_token: Пользователь не зарегистрирован"
                 
             return False, token_or_err
-
+    
     return False, "Токен должен содержать непустой ключ 'access' типа строки"
     
 
@@ -78,8 +80,9 @@ async def put_token_to_local_db(token_data, user_data):
             user, created = User.get_or_create(telegram_id=telegram_id, defaults=user_data_db )
             print('user, created=', user, created)
             if not created:
-                print('вошел в if not created:')
+                print('вошел в if not created (уже существует запись)')
                 User.update(**user_data_db).where(User.telegram_id == telegram_id).execute()
+                print('переписываю запись, обновляю токены в локальной БД')
             return True
         except Exception as e:
             print('put_token_to_local_db Ошибка:', repr(e))
@@ -98,9 +101,11 @@ async def update_token(token: dict) -> Tuple[bool, str | dict]:
         try:
             print(f'Пробую обновить токен... при помощи {token}')
             response = await client.post(url=url, json=token)
-            print(response.status_code)
-            print(response.text)
+            status_code = response.status_code
+            print(status_code)
+            # print(response.text)
             response.raise_for_status()
+            print(type(status_code))
             refreshed_token = response.json()
             return True, refreshed_token
         
@@ -121,7 +126,7 @@ async def update_token(token: dict) -> Tuple[bool, str | dict]:
 # TODO: надо дописать возможность обновления токена и подумать над объединением с get_existing_token
 #  Хорошая идея - get_token общая функция, перед обращением к API она сначала смотрит в локальной
 #  БД, и если не находит делает запрос к API, а после получения - сохраняет в локальную БД!
-async def get_token(user_data: dict) -> Tuple[bool, str]:
+async def get_token(user_data: dict) -> Tuple[bool, dict]:
     """
     Асинхронно запрашивает токен аутентификации через DRF API
     
@@ -146,6 +151,7 @@ async def get_token(user_data: dict) -> Tuple[bool, str]:
                 response.raise_for_status()
                 token = response.json()
                 print(f"token = {token}")
+                print(f'{type(token)=}')
                 return True, token
             
             except httpx.HTTPStatusError as err:
@@ -166,21 +172,34 @@ async def get_token(user_data: dict) -> Tuple[bool, str]:
     
 async def create_user(user_data):
     """Функция создает нового пользователя из данных переданных при регистрации"""
-
+    url = "http://127.0.0.1:8000/api/bot/register/"
+    headers = {'X-API-Key': MEMOLEXI_API_KEY}
+    
     async with httpx.AsyncClient() as client:
-        url = f"http://127.0.0.1:8000/users/"
-        print('service -> create user', user_data)
-
         try:
-            response = await client.post(url, json=user_data)
-            print(response.status_code)
+            response = await client.post(url=url, json=user_data, headers=headers)
+            print(f"{response.status_code=}")
             response.raise_for_status()
-            return True, None
-        
-        except httpx.HTTPStatusError as err:
-            error_detail = err.response.json().get("detail", str(err))
-            print(f'questionnaire_check_state except: Ошибка в создании юзера {error_detail}')
-            return False, f'Ошибка в создании юзера: {error_detail}'
+            return True, response.json()
+        except httpx.HTTPError as e:
+            print(e)
+            return False, e
+    
+    # TODO: перевожу бота на API Key
+    # async with httpx.AsyncClient() as client:
+    #     url = f"http://127.0.0.1:8000/users/"
+    #     print('service -> create user', user_data)
+    #
+    #     try:
+    #         response = await client.post(url, json=user_data)
+    #         print(response.status_code)
+    #         response.raise_for_status()
+    #         return True, None
+    #
+    #     except httpx.HTTPStatusError as err:
+    #         error_detail = err.response.json().get("detail", str(err))
+    #         print(f'questionnaire_check_state except: Ошибка в создании юзера {error_detail}')
+    #         return False, f'Ошибка в создании юзера: {error_detail}'
 
     
 async def is_username_exists(username) -> tuple[bool, str]:
@@ -196,8 +215,8 @@ async def is_username_exists(username) -> tuple[bool, str]:
             data = response.json()
             print(f'data = {data}')
             if data.get("exists"):
-                return True, f'username "{username}" уже существует, придумай другой'
-            return False, f'username "{username}" — свободен'
+                return True, f'`username` "{username}" уже существует, придумай другой'
+            return False, f'username "{username}" свободен! ✅'
         
         except httpx.HTTPError as err:
             text = f"Ошибка при запросе: {err}"
@@ -211,13 +230,13 @@ async def update_user_data(user_data, field_name):  # Добавить токе�
     url = f"http://127.0.0.1:8000/users/update/?telegram_id={user_data["telegram_id"]}"
     
     async with httpx.AsyncClient() as client:
-        print(f'{"*" * 50}\nвошел в update_user_data')
+        print(f'\n> (API) update_user_data')
         try:
+            print('обновляю user_data', user_data)
             response = await client.put(url, json=user_data)
-            print('try'.endswith(''))
             response.raise_for_status()
-            print(' отработал')
-            return True, None
+            print('> OK отработал!')
+            return True, response.json()  # возвращает обновленные данные
         
         except httpx.HTTPStatusError as err:
             print(' не отработал')
@@ -229,11 +248,11 @@ async def update_user_data(user_data, field_name):  # Добавить токе�
             return False, error_detail
 
 
-async def api_delete_profile(token: dict) -> Tuple[bool, str | None]:
+async def api_delete_profile(access_token: str) -> Tuple[bool, str | None]:
     """Асинхронно удаляет профиль пользователя через DRF API.
 
     Args:
-        token (dict): Токен аутентификации пользователя (Bearer token).
+        access_token (str): Токен аутентификации пользователя (Bearer token).
     
     Returns:
         Tuple[bool, Optional[str]]: Кортеж, где первый элемент — успех операции
@@ -245,7 +264,6 @@ async def api_delete_profile(token: dict) -> Tuple[bool, str | None]:
         httpx.HTTPError: Если произошла ошибка при выполнении запроса к API.
     """
     
-    access_token = token.get('access')
     if not access_token or not isinstance(access_token, str):
         return False, "Токен должен содержать непустой ключ 'access' типа строки"
     
@@ -278,17 +296,39 @@ async def get_profile_by_telegram_id(telegram_id) -> Tuple[bool, dict]:
     """Функция возвращает информацию о профиле"""
     
     url = f"http://127.0.0.1:8000/users/check_telegram_id/?telegram_id={telegram_id}"
-    print(f"\n get_profile_by_telegram_id работает по ссылке {url}")
+    print(f"\n> (API) get_profile_by_telegram_id работает по ссылке {url}")
     async with httpx.AsyncClient() as client:
         try:
+            print(f"пробую get_profile_by_telegram_id {telegram_id} и ", end='')
+            # headers = {
+            #     'X-API-Key': MEMOLEXI_API_KEY,
+            #     'X-Telegram-ID': str(telegram_id)
+            # }
+            # response = await client.get(url, headers)
             response = await client.get(url)
             response.raise_for_status()  # <----- (1) вопрос разобран
             data = response.json()
-            print(type(data))
-            print("Выхожу из get_profile_by_telegram_id")
+            print("выхожу из get_profile_by_telegram_id")
             return True, data
             
         except httpx.HTTPStatusError as err:
+            print("Исключение в get_profile_by_telegram_id")
             error_msg = err.response.json().get("service message")
             print(error_msg)
             return False, {'error_msg': error_msg}
+
+
+async def get_current_language(telegram_id):
+    """Функция возвращает текущий язык пользователя"""
+    print(f"> (API) get_current_language")
+    is_exists, data = await get_profile_by_telegram_id(telegram_id)
+    if is_exists:
+        language_data = data.get('main_language')
+        if language_data and isinstance(language_data, dict):
+            language_code = language_data.get('code')
+            flag_emoji = language_data.get('flag_emoji')
+            name_native = language_data.get('name_native')
+            language = f"{flag_emoji}{name_native}"
+            return True, language_code, language
+    return False, None, 'Ошибка получения текущего языка пользователя'
+    
